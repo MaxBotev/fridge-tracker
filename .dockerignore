@@ -1,0 +1,6 @@
+.env
+data/
+**/__pycache__
+esphome/
+docs/
+.git/

@@ -1,0 +1,10 @@
+services:
+  fridge:
+    build: .
+    container_name: fridge-tracker
+    restart: unless-stopped
+    ports:
+      - "8088:8000"          # http://<nas-ip>:8088
+    env_file: .env
+    volumes:
+      - ./data:/data         # SQLite database lives here

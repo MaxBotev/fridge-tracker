@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="/manifest.webmanifest">
+<title>Fridge</title>
+<style>
+  :root { --red:#d40000; --ink:#111; --muted:#777; --line:#e4e4e4; --bg:#fafafa; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; color:var(--ink); background:var(--bg);
+         padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+  header { display:flex; align-items:center; justify-content:space-between; padding:16px 16px 8px; }
+  h1 { margin:0; font-size:26px; }
+  header a { color:var(--muted); font-size:14px; }
+  section { background:#fff; margin:8px 12px 16px; border-radius:14px; padding:14px; box-shadow:0 1px 3px rgba(0,0,0,.06); }
+  h2 { margin:0 0 10px; font-size:15px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
+  .snap { width:100%; display:flex; flex-direction:column; align-items:center; gap:2px; padding:22px 14px; background:var(--ink); color:#fff;
+          border-radius:16px; font-size:20px; }
+  .snap .big { font-size:40px; line-height:1.1; }
+  .snap small { font-size:14px; opacity:.7; }
+  .thumbs { display:flex; gap:8px; margin-top:10px; }
+  .thumbs img { width:64px; height:64px; object-fit:cover; border-radius:10px; border:1px solid var(--line); }
+  .overlay { position:fixed; inset:0; background:rgba(0,0,0,.96); z-index:10; display:none; flex-direction:column; align-items:center;
+             justify-content:center; gap:16px; padding:24px; color:#fff; text-align:center; }
+  .overlay.show { display:flex; }
+  .overlay img { max-width:60vw; max-height:30vh; border-radius:12px; }
+  .overlay .snap { background:#ffdd00; color:#111; max-width:420px; }
+  .overlay .ghost { background:transparent; color:#ddd; text-decoration:underline; }
+  .step { font-size:13px; letter-spacing:.08em; text-transform:uppercase; opacity:.7; }
+  button { font:inherit; border:0; border-radius:10px; padding:12px 14px; cursor:pointer; }
+  .primary { background:var(--ink); color:#fff; width:100%; font-weight:600; margin-top:12px; }
+  .primary:disabled { opacity:.45; }
+  label { display:block; font-size:13px; color:var(--muted); margin:12px 0 4px; }
+  input[type=text], input[type=date] { width:100%; font:inherit; font-size:17px; padding:11px 12px; border:1px solid #ccc; border-radius:10px; background:#fff; }
+  .cats { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
+  .cats button { padding:9px 4px; font-size:13px; background:#eee; color:var(--ink); }
+  .cats button.on { background:var(--ink); color:#fff; }
+  .cat { margin-right:4px; }
+  .note { font-size:14px; margin-top:10px; padding:8px 10px; border-radius:8px; background:#fff6d6; display:none; }
+  .note.show { display:block; }
+  .err { background:#ffe3e3; }
+  .row2 { display:flex; gap:8px; }
+  .row2 button { flex:1; }
+  .ghost { background:#eee; color:var(--ink); }
+  ul { list-style:none; margin:0; padding:0; }
+  li { display:flex; align-items:center; gap:10px; padding:10px 0; border-bottom:1px solid var(--line); }
+  li:last-child { border-bottom:0; }
+  .info { flex:1; min-width:0; }
+  .name { font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .when { font-size:13px; color:var(--muted); }
+  li.soon .name, li.soon .when { color:var(--red); }
+  li.expired { background:#ffecec; margin:0 -14px; padding-left:14px; padding-right:14px; }
+  .act { padding:8px 10px; font-size:14px; background:#eee; }
+  .act.toss { background:#ffe0e0; color:var(--red); }
+  .empty { color:var(--muted); text-align:center; padding:16px 0; }
+  .toast { position:fixed; left:50%; bottom:calc(20px + env(safe-area-inset-bottom)); transform:translateX(-50%); background:#222; color:#fff;
+           padding:10px 14px; border-radius:12px; display:none; gap:12px; align-items:center; z-index:5; }
+  .toast.show { display:flex; }
+  .toast button { background:none; color:#ffd54a; padding:0; font-weight:600; }
+  .spinner { display:inline-block; width:16px; height:16px; border:2px solid #fff; border-right-color:transparent; border-radius:50%;
+             animation:spin .8s linear infinite; vertical-align:-3px; margin-right:6px; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  .preview img { width:100%; border:1px solid var(--line); border-radius:8px; }
+  details summary { cursor:pointer; color:var(--muted); font-size:14px; }
+  .seg { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+  .seg button { background:#eee; color:var(--ink); font-weight:600; }
+  .seg button.on { background:var(--ink); color:#fff; }
+  .hint { font-size:13px; color:var(--muted); margin:8px 0 0; }
+  .grid { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin-top:12px; }
+  .grid div { position:relative; }
+  .grid img { width:100%; aspect-ratio:3/4; object-fit:cover; border-radius:8px; border:3px solid transparent; display:block; }
+  .grid div.cur img { border-color:var(--ink); }
+  .grid div.cur::after { content:"On screen"; position:absolute; left:6px; bottom:6px; background:var(--ink); color:#fff; font-size:11px;
+                         padding:2px 6px; border-radius:6px; }
+  .photo-menu { display:flex; gap:8px; margin-top:8px; }
+  .photo-menu[hidden] { display:none; }
+  .photo-menu button { flex:1; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Fridge</h1>
+  <a href="#preview">Screen preview</a>
+</header>
+
+<section id="add">
+  <h2>Add an item</h2>
+  <button class="snap" id="snapBtn"><span class="big">📷</span><b>Snap an item</b><small>Product first, then the date</small></button>
+  <input type="file" id="cam0" accept="image/*" capture="environment" hidden>
+  <input type="file" id="cam1" accept="image/*" capture="environment" hidden>
+  <div class="thumbs" id="thumbs"></div>
+  <button class="primary" id="readBtn" hidden>Read photos again</button>
+  <div class="note" id="note"></div>
+
+  <form id="form" autocomplete="off">
+    <input type="hidden" id="editId">
+    <label for="name">Product</label>
+    <input type="text" id="name" required maxlength="80" placeholder="e.g. Greek yogurt">
+    <label>Type</label>
+    <div class="cats" id="cats">
+      <button type="button" data-c="food">🥛 Food</button>
+      <button type="button" data-c="medicine">💊 Meds</button>
+      <button type="button" data-c="personal care">🧴 Care</button>
+      <button type="button" data-c="household">🧽 Home</button>
+    </div>
+    <label for="date">Expires</label>
+    <input type="date" id="date" required>
+    <div class="row2" style="margin-top:12px">
+      <button type="button" class="ghost" id="clearBtn">Clear</button>
+      <button type="submit" class="primary" style="margin-top:0" id="saveBtn">Save</button>
+    </div>
+  </form>
+</section>
+
+<section>
+  <h2>Your items</h2>
+  <ul id="list"><li class="empty">Loading…</li></ul>
+</section>
+
+<section id="photos">
+  <h2>Photos on the fridge</h2>
+  <div class="seg" id="modeSeg">
+    <button type="button" data-m="list">🧊 Food list</button>
+    <button type="button" data-m="photos">🖼️ Photos</button>
+  </div>
+  <p class="hint">The screen switches at its next wake. Press the right white button to see it now.
+    On the screen itself: green button switches list ↔ photos, white buttons go to the next / previous photo.</p>
+  <button class="primary" id="addPhotosBtn">Add photos</button>
+  <input type="file" id="photoInput" accept="image/*" multiple hidden>
+  <div class="note" id="photoNote"></div>
+  <div class="grid" id="photoGrid"></div>
+  <div class="photo-menu" id="photoMenu" hidden>
+    <button type="button" class="ghost" id="showPhotoBtn">Show this one</button>
+    <button type="button" class="act toss" id="delPhotoBtn">Delete</button>
+  </div>
+</section>
+
+<section class="preview" id="preview">
+  <details>
+    <summary>Screen preview</summary>
+    <p><img id="prevImg" alt="Display preview" loading="lazy"></p>
+  </details>
+</section>
+
+<div class="overlay" id="step2">
+  <div class="step">Step 2 of 2</div>
+  <img id="step2img" alt="">
+  <button class="snap" id="dateBtn"><span class="big">📅</span><b>Now snap the date</b></button>
+  <button class="ghost" id="skipBtn">The date is already in that photo</button>
+  <button class="ghost" id="cancelBtn">Cancel</button>
+</div>
+
+<div class="toast" id="toast"><span id="toastText"></span><button id="undoBtn">Undo</button></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const files = [null, null];
+const ICON = { food: "", medicine: "💊", "personal care": "🧴", household: "🧽", other: "📦" };
+let category = "food";
+function setCat(c) {
+  category = ICON[c] !== undefined ? c : "food";
+  document.querySelectorAll("#cats button").forEach(b => b.classList.toggle("on", b.dataset.c === category));
+}
+document.querySelectorAll("#cats button").forEach(b => b.addEventListener("click", () => setCat(b.dataset.c)));
+setCat("food");
+
+// Shrink photos on the phone before upload: faster on Wi-Fi, same accuracy.
+async function shrink(file, maxSide = 1600) {
+  try {
+    const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+    const scale = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+    const c = document.createElement("canvas");
+    c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    return await new Promise(r => c.toBlob(b => r(b || file), "image/jpeg", 0.88));
+  } catch { return file; }  // e.g. HEIC on a browser that can't decode it: let the server handle it
+}
+
+// Flow: tap "Snap an item" -> camera (product) -> big "Now snap the date" button
+// -> camera (date) -> photos are read automatically -> check and Save.
+// (Browsers only open the camera from a tap, so step 2 needs one tap.)
+function startSnap() {
+  files[0] = files[1] = null; $("#thumbs").innerHTML = ""; note("");
+  $("#cam0").value = ""; $("#cam1").value = ""; $("#readBtn").hidden = true;
+  $("#cam0").click();
+}
+$("#snapBtn").addEventListener("click", startSnap);
+
+function addThumb(blob) {
+  const img = document.createElement("img"); img.src = URL.createObjectURL(blob); $("#thumbs").appendChild(img);
+}
+$("#cam0").addEventListener("change", async () => {
+  const f = $("#cam0").files[0]; if (!f) return;
+  $("#step2img").src = URL.createObjectURL(f);
+  $("#step2").classList.add("show");
+  files[0] = await shrink(f); addThumb(files[0]);
+});
+$("#dateBtn").addEventListener("click", () => { $("#cam1").value = ""; $("#cam1").click(); });
+$("#cam1").addEventListener("change", async () => {
+  const f = $("#cam1").files[0]; if (!f) return;
+  $("#step2").classList.remove("show");
+  files[1] = await shrink(f); addThumb(files[1]);
+  readPhotos();
+});
+$("#skipBtn").addEventListener("click", () => { $("#step2").classList.remove("show"); readPhotos(); });
+$("#cancelBtn").addEventListener("click", () => { $("#step2").classList.remove("show"); resetForm(); });
+
+function note(text, isErr) {
+  const n = $("#note");
+  n.textContent = text || ""; n.classList.toggle("show", !!text); n.classList.toggle("err", !!isErr);
+}
+
+async function readPhotos() {
+  const btn = $("#readBtn");
+  const fd = new FormData();
+  files.forEach((f, i) => f && fd.append("photos", f, `photo${i}.jpg`));
+  if (!files[0] && !files[1]) return;
+  btn.hidden = false; btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>Reading photos…'; note("");
+  try {
+    const r = await fetch("/api/recognize", { method: "POST", body: fd });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.detail || r.statusText);
+    if (j.name) $("#name").value = j.name;
+    if (j.expiry_date) $("#date").value = j.expiry_date;
+    if (j.category) setCat(j.category);
+    const bits = [];
+    if (j.date_text) bits.push(`Printed date: “${j.date_text}”.`);
+    if (!j.expiry_date) bits.push("No date found. Please enter it.");
+    if (j.confidence !== "high" && j.note) bits.push(j.note);
+    else if (j.confidence !== "high") bits.push("Please double-check.");
+    note(bits.join(" "));
+    btn.hidden = true;
+    if (!j.expiry_date) $("#date").focus();
+  } catch (e) {
+    note("Couldn't read the photos: " + e.message, true);
+  } finally {
+    btn.disabled = false; btn.textContent = "Read photos again";
+  }
+}
+$("#readBtn").addEventListener("click", readPhotos);
+
+function resetForm() {
+  $("#form").reset(); $("#editId").value = ""; note("");
+  files[0] = files[1] = null; $("#thumbs").innerHTML = "";
+  $("#cam0").value = ""; $("#cam1").value = ""; $("#readBtn").hidden = true;
+  $("#saveBtn").textContent = "Save"; setCat("food");
+}
+$("#clearBtn").addEventListener("click", resetForm);
+
+$("#form").addEventListener("submit", async e => {
+  e.preventDefault();
+  const id = $("#editId").value;
+  const body = JSON.stringify({ name: $("#name").value.trim(), expiry_date: $("#date").value, category });
+  const r = await fetch(id ? `/api/items/${id}` : "/api/items",
+    { method: id ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body });
+  if (!r.ok) { note("Save failed: " + (await r.text()), true); return; }
+  const saved = $("#name").value.trim();
+  resetForm(); load();
+  if (!id) showToast(`Saved ${saved}`, "Snap next", startSnap);  // one tap to the next item
+  else showToast(`Updated ${saved}`);
+});
+
+function whenText(d, iso) {
+  const date = new Date(iso + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  if (d < 0) return `Expired ${-d === 1 ? "yesterday" : -d + " days ago"} · ${date}`;
+  if (d === 0) return `Expires today · ${date}`;
+  if (d === 1) return `Tomorrow · ${date}`;
+  return `${d} days · ${date}`;
+}
+
+let toastTimer, toastAction = null;
+function showToast(text, label, action) {
+  $("#toastText").textContent = text;
+  $("#undoBtn").textContent = label || ""; $("#undoBtn").hidden = !label; toastAction = action || null;
+  $("#toast").classList.add("show");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => $("#toast").classList.remove("show"), 6000);
+}
+$("#undoBtn").addEventListener("click", () => {
+  $("#toast").classList.remove("show");
+  const fn = toastAction; toastAction = null; if (fn) fn();
+});
+async function removeItem(id, reason, name) {
+  await fetch(`/api/items/${id}/remove`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reason }) });
+  showToast(`${name}: ${reason === "used" ? "used" : "tossed"}`, "Undo", async () => {
+    await fetch(`/api/items/${id}/undo`, { method: "POST" }); load();
+  });
+  load();
+}
+
+function edit(item) {
+  $("#editId").value = item.id; $("#name").value = item.name; $("#date").value = item.expiry_date; setCat(item.category);
+  $("#saveBtn").textContent = "Update"; note("Editing “" + item.name + "”");
+  $("#add").scrollIntoView({ behavior: "smooth" });
+}
+
+async function load() {
+  const r = await fetch("/api/items"); const j = await r.json();
+  const ul = $("#list"); ul.innerHTML = "";
+  if (!j.items.length) ul.innerHTML = '<li class="empty">Nothing tracked yet. Snap your first item above.</li>';
+  for (const it of j.items) {
+    const li = document.createElement("li");
+    li.className = (it.soon ? "soon " : "") + (it.days_left < 0 ? "expired" : "");
+    li.innerHTML = `<div class="info"><div class="name"></div><div class="when"></div></div>
+      <button class="act use">Used</button><button class="act toss">Toss</button>`;
+    li.querySelector(".name").textContent = (ICON[it.category] ? ICON[it.category] + " " : "") + it.name;
+    li.querySelector(".when").textContent = whenText(it.days_left, it.expiry_date);
+    li.querySelector(".info").addEventListener("click", () => edit(it));
+    li.querySelector(".use").addEventListener("click", () => removeItem(it.id, "used", it.name));
+    li.querySelector(".toss").addEventListener("click", () => removeItem(it.id, "tossed", it.name));
+    ul.appendChild(li);
+  }
+  $("#prevImg").src = "/display/e1004.png?t=" + Date.now();
+}
+load();
+
+// ---------- photos ----------
+let photoState = { mode: "list", photo: null, photos: [] }, picked = null;
+function photoNote(text, isErr) {
+  const n = $("#photoNote");
+  n.textContent = text || ""; n.classList.toggle("show", !!text); n.classList.toggle("err", !!isErr);
+}
+async function setDisplay(body) {
+  const r = await fetch("/api/display/e1004", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok) { photoNote("Couldn't change the screen: " + (await r.text()), true); return; }
+  loadPhotos();
+}
+document.querySelectorAll("#modeSeg button").forEach(b => b.addEventListener("click", () => {
+  if (b.dataset.m === "photos" && !photoState.photos.length) { photoNote("Add a photo first."); return; }
+  setDisplay({ mode: b.dataset.m });
+}));
+async function loadPhotos() {
+  const r = await fetch("/api/photos"); photoState = await r.json();
+  document.querySelectorAll("#modeSeg button").forEach(b => b.classList.toggle("on", b.dataset.m === photoState.mode));
+  const g = $("#photoGrid"); g.innerHTML = "";
+  for (const id of photoState.photos.slice().reverse()) {
+    const d = document.createElement("div");
+    d.className = (id === photoState.photo ? "cur" : "") + (id === picked ? " picked" : "");
+    const img = document.createElement("img"); img.src = `/api/photos/${id}.png`; img.loading = "lazy"; img.alt = "";
+    if (id === picked) img.style.borderColor = "#ffb300";
+    img.addEventListener("click", () => { picked = picked === id ? null : id; loadPhotos(); });
+    d.appendChild(img); g.appendChild(d);
+  }
+  if (picked && !photoState.photos.includes(picked)) picked = null;
+  $("#photoMenu").hidden = !picked;
+  $("#prevImg").src = "/display/e1004.png?t=" + Date.now();
+}
+$("#addPhotosBtn").addEventListener("click", () => { $("#photoInput").value = ""; $("#photoInput").click(); });
+$("#photoInput").addEventListener("change", async () => {
+  const list = [...$("#photoInput").files]; if (!list.length) return;
+  const btn = $("#addPhotosBtn"); btn.disabled = true;
+  btn.innerHTML = `<span class="spinner"></span>Preparing ${list.length} photo${list.length > 1 ? "s" : ""}…`; photoNote("");
+  try {
+    const fd = new FormData();
+    for (const [i, f] of list.entries()) fd.append("files", await shrink(f, 2400), `photo${i}.jpg`);
+    const r = await fetch("/api/photos", { method: "POST", body: fd });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.detail || r.statusText);
+    photoNote(`Added ${j.added.length}. These previews show the screen's six inks; on the panel they look softer.`);
+  } catch (e) { photoNote("Upload failed: " + e.message, true); }
+  finally { btn.disabled = false; btn.textContent = "Add photos"; loadPhotos(); }
+});
+$("#showPhotoBtn").addEventListener("click", () => { const id = picked; picked = null; setDisplay({ mode: "photos", photo: id }); });
+$("#delPhotoBtn").addEventListener("click", async () => {
+  if (!picked || !confirm("Delete this photo?")) return;
+  await fetch(`/api/photos/${picked}`, { method: "DELETE" }); picked = null; loadPhotos();
+});
+loadPhotos();
+</script>
+</body>
+</html>

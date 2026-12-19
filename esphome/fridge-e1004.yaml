@@ -1,0 +1,252 @@
+# Fridge list on a Seeed reTerminal E1004 (13.3" Spectra 6, 1200x1600).
+# Needs ESPHome 2026.7.0 or newer (first release with the E1004 display driver).
+#
+# What it does on every wake:
+#   1. Connects to Wi-Fi and asks the server for a short hash of the current image.
+#   2. Only if the hash changed (or you pressed the wake button) it downloads the
+#      PNG and redraws the panel (~20 s full refresh). Otherwise it goes straight
+#      back to sleep, which saves most of the battery.
+#   3. Sleeps for as long as the server says. The server schedules the daily
+#      4 AM update plus extra wakes for special days (New Year at midnight,
+#      birthdays you configure), so those can change without reflashing.
+#      If the server can't be reached it falls back to ${wake_time} the next
+#      morning (clock synced over the internet), or retries in ${retry_time}.
+#      The right-hand white button (GPIO4) wakes it any time and forces a redraw,
+#      e.g. right after you add groceries. During a greeting it flips to the list.
+#
+# Put wifi_ssid / wifi_password in your ESPHome secrets.yaml.
+
+substitutions:
+  name: fridge-display
+  server: "http://YOUR-NAS-IP:8088"   # <-- address of the machine running the server
+  profile: e1004
+  wake_time: "04:00:00"            # fallback only; the server sets the schedule
+  timezone: America/Los_Angeles
+  retry_time: 60min                # used only if Wi-Fi or the clock fails
+
+esphome:
+  name: ${name}
+  friendly_name: Fridge display
+  min_version: 2026.7.0
+  on_boot:
+    priority: -100
+    then:
+      - output.turn_on: bsp_battery_enable
+      - lambda: |-
+          auto cause = esp_sleep_get_wakeup_cause();
+          if (cause == ESP_SLEEP_WAKEUP_EXT1) {
+            // Which pin woke us goes to the server, which maps pins to actions
+            // (DATA_DIR/buttons.json), so buttons can be remapped without reflashing.
+            id(wake_pins) = (uint32_t) esp_sleep_get_ext1_wakeup_status();
+            id(wake_reason) = "button";
+          }
+          else if (cause == ESP_SLEEP_WAKEUP_EXT0) id(wake_reason) = "button";
+          else if (cause == ESP_SLEEP_WAKEUP_TIMER) id(wake_reason) = "timer";
+          else id(wake_reason) = "boot";
+          id(force_redraw) = id(wake_reason) != "timer";
+      - wait_until:
+          condition: wifi.connected
+          timeout: 20s
+      - if:
+          condition:
+            not: wifi.connected
+          then:
+            - logger.log: "No Wi-Fi, sleeping"
+            - script.execute: go_to_sleep
+      - wait_until:
+          condition:
+            lambda: return id(sntp_time).now().is_valid();
+          timeout: 10s
+      - component.update: battery_voltage
+      - delay: 200ms
+      - http_request.get:
+          url: !lambda |-
+            char buf[16];
+            snprintf(buf, sizeof(buf), "%.2f", id(battery_voltage).state);
+            return std::string("${server}/display/${profile}.hash?battery=") + buf + "&wake=" + id(wake_reason) +
+                   "&pins=" + std::to_string(id(wake_pins));
+          capture_response: true
+          max_response_buffer_size: 64
+          on_response:
+            then:
+              # Body is "<hash> <seconds>" (redraw if changed, then sleep) or
+              # "WAIT <seconds>" (woke too early: just sleep again).
+              - lambda: |-
+                  std::string b = body;
+                  while (!b.empty() && (b.back() == '\n' || b.back() == '\r' || b.back() == ' ')) b.pop_back();
+                  size_t sp = b.find(' ');
+                  std::string h = sp == std::string::npos ? b : b.substr(0, sp);
+                  int secs = sp == std::string::npos ? 0 : atoi(b.c_str() + sp + 1);
+                  id(new_hash) = h;
+                  id(sleep_secs) = (response->status_code == 200 && secs >= 60) ? secs : 0;
+                  ESP_LOGI("fridge", "server says %s, shown hash %s, status %d",
+                           b.c_str(), id(shown_hash).c_str(), response->status_code);
+              - if:
+                  condition:
+                    lambda: |-
+                      return response->status_code == 200 && id(new_hash) != "WAIT" &&
+                             (id(force_redraw) || id(new_hash) != id(shown_hash));
+                  then:
+                    - logger.log: "Image changed, downloading"
+                    - component.update: fridge_image
+                  else:
+                    - logger.log: "No change, back to sleep"
+                    - script.execute: go_to_sleep
+          on_error:
+            then:
+              - logger.log: "Server unreachable, keeping the old image"
+              - script.execute: go_to_sleep
+
+esp32:
+  variant: esp32s3
+  board: esp32-s3-devkitc-1
+  framework:
+    type: esp-idf
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+logger:
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  fast_connect: true
+  power_save_mode: light
+
+# Over-the-air updates only work while the device is awake: press the wake
+# button, then flash within the awake window (or flash over USB-C).
+ota:
+  - platform: esphome
+
+http_request:
+  verify_ssl: false
+  timeout: 20s
+
+globals:
+  - id: shown_hash        # hash of the image currently on the panel; survives deep sleep
+    type: std::string
+    restore_value: true
+    max_restore_data_length: 32
+    initial_value: '""'
+  - id: new_hash
+    type: std::string
+    restore_value: false
+    initial_value: '""'
+  - id: force_redraw
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  - id: wake_reason       # timer | button | boot
+    type: std::string
+    restore_value: false
+    initial_value: '"boot"'
+  - id: wake_pins         # ext1 wake-up pin mask (bit n = GPIOn), 0 if not a button
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+  - id: sleep_secs        # from the server; 0 = use the fallback schedule
+    type: int
+    restore_value: false
+    initial_value: '0'
+
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: ${timezone}
+
+script:
+  - id: go_to_sleep
+    mode: single
+    then:
+      - if:
+          condition:
+            lambda: return id(sleep_secs) > 0;
+          then:
+            - logger.log:
+                format: "Sleeping %d s as the server asked"
+                args: ['id(sleep_secs)']
+            - deep_sleep.enter:
+                id: deep_sleep_ctl
+                sleep_duration: !lambda return (uint32_t) id(sleep_secs) * 1000;
+          else:
+            - if:
+                condition:
+                  lambda: return id(sntp_time).now().is_valid();
+                then:
+                  - logger.log: "No schedule from server, sleeping until ${wake_time}"
+                  - deep_sleep.enter:
+                      id: deep_sleep_ctl
+                      until: ${wake_time}
+                      time_id: sntp_time
+                else:
+                  - logger.log: "Clock unknown, retrying in ${retry_time}"
+                  - deep_sleep.enter:
+                      id: deep_sleep_ctl
+                      sleep_duration: ${retry_time}
+
+deep_sleep:
+  id: deep_sleep_ctl
+  run_duration: 3min        # safety cap if anything hangs
+  sleep_duration: ${retry_time}
+  # E1004 per Seeed's ESPHome cookbook: buttons pull their pin low when pressed,
+  # so keep the internal pull-ups on during sleep and wake on LOW.
+  #   GPIO5 green: switch food list <-> photos
+  #   GPIO4 right white: redraw now (list) / next photo
+  #   GPIO3 left white: previous photo
+  esp32_ext1_wakeup:
+    pins:
+      - number: GPIO3
+        mode: INPUT_PULLUP
+        ignore_strapping_warning: true
+      - number: GPIO4
+        mode: INPUT_PULLUP
+      - number: GPIO5
+        mode: INPUT_PULLUP
+    mode: ANY_LOW
+
+output:
+  - platform: gpio
+    pin: GPIO21
+    id: bsp_battery_enable
+
+sensor:
+  - platform: adc
+    pin: GPIO1
+    id: battery_voltage
+    name: Battery voltage
+    attenuation: 12db
+    update_interval: never
+    filters:
+      - multiply: 2.0
+
+spi:
+  clk_pin: GPIO7
+  mosi_pin: GPIO9
+
+image:
+  - platform: online_image
+    id: fridge_image
+    url: ${server}/display/${profile}.png
+    format: PNG
+    type: RGB565
+    buffer_size: 32768
+    on_download_finished:
+      then:
+        - component.update: epd
+        - lambda: id(shown_hash) = id(new_hash);
+        - delay: 35s          # let the ~20 s full refresh finish before cutting power
+        - script.execute: go_to_sleep
+    on_error:
+      then:
+        - logger.log: "Image download failed"
+        - script.execute: go_to_sleep
+
+display:
+  - platform: epaper_spi
+    id: epd
+    model: Seeed-reTerminal-E1004
+    update_interval: never
+    lambda: |-
+      it.image(0, 0, id(fridge_image));

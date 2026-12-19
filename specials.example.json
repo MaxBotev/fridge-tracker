@@ -1,0 +1,4 @@
+[
+  {"name": "New Year", "scene": "new_year", "month": 1, "day": 1, "start": "00:00", "hours": 4},
+  {"name": "Alex's birthday", "scene": "birthday", "title": "Alex", "month": 6, "day": 15, "start": "04:00", "hours": 11}
+]

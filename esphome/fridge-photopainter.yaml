@@ -1,0 +1,316 @@
+# Fridge list on a Waveshare ESP32-S3-PhotoPainter (7.3" Spectra 6, 800x480).
+# Same behaviour as fridge-e1004.yaml (see the notes there): ask the server for a
+# hash, redraw only if it changed, sleep for as long as the server says.
+#
+# Board specifics:
+#   * Panel power is ALDO4 of the AXP2101-compatible PMIC, switched over I2C.
+#   * ALDO3 feeds the audio chips on the same I2C bus. NEVER turn it off: the bus
+#     then stays stuck until USB and battery are both unplugged for a minute.
+#     For the same reason do not hold PWR for 6 s or more.
+#   * KEY  (GPIO4): redraw now (list) / next photo
+#     BOOT (GPIO0): switch food list <-> photos
+#   * Asleep, the USB port disappears. To reflash: hold BOOT, press PWR, let go.
+
+substitutions:
+  name: fridge-photopainter
+  server: "http://YOUR-NAS-IP:8088"   # <-- address of the machine running the server
+  profile: waveshare73-portrait   # landscape: waveshare73 with rotation 180
+  wake_time: "04:00:00"            # fallback only; the server sets the schedule
+  timezone: America/Los_Angeles
+  retry_time: 60min
+
+esphome:
+  name: ${name}
+  friendly_name: Fridge PhotoPainter
+  min_version: 2026.9.0
+  includes:
+    - <driver/rtc_io.h>
+  on_boot:
+    # After the I2C bus (1000), before the display driver (400): panel power on.
+    - priority: 790
+      then:
+        - lambda: |-
+            rtc_gpio_hold_dis(GPIO_NUM_7);
+            auto rd = [](uint8_t reg, uint8_t &v) {
+              return id(i2c_bus).write_readv(0x34, &reg, 1, &v, 1) == i2c::ERROR_OK;
+            };
+            auto wr = [](uint8_t reg, uint8_t v) {
+              uint8_t d[2] = {reg, v};
+              return id(i2c_bus).write(0x34, d, 2) == i2c::ERROR_OK;
+            };
+            uint8_t v = 0;
+            bool ok = false;
+            for (int i = 0; i < 10 && !ok; i++) { ok = rd(0x03, v); if (!ok) delay(20); }
+            if (ok && rd(0x94, v)) wr(0x94, (v & 0xE0) | 0x1C);   // ALDO3 3.3 V
+            if (ok && rd(0x95, v)) wr(0x95, (v & 0xE0) | 0x1C);   // ALDO4 3.3 V
+            if (ok && rd(0x90, v)) wr(0x90, v | 0x0C);            // both on
+            if (ok && rd(0x30, v)) wr(0x30, v | 0x01);            // battery voltage ADC on
+            uint8_t chk = 0;
+            id(pmic_ok) = ok && rd(0x90, chk) && (chk & 0x0C) == 0x0C;
+            delay(100);
+            ESP_LOGI("fridge", "PMIC %s, rails 0x%02X", id(pmic_ok) ? "ok" : "FAILED", chk);
+    - priority: -100
+      then:
+        - lambda: |-
+            auto cause = esp_sleep_get_wakeup_cause();
+            if (cause == ESP_SLEEP_WAKEUP_EXT1) {
+              // The server maps pin numbers to actions using the E1004's pins:
+              // 4 = redraw / next photo, 5 = list <-> photos. BOOT is reported as 5.
+              uint64_t st = esp_sleep_get_ext1_wakeup_status();
+              id(wake_pins) = (st & (1ULL << 0)) ? (1u << 5) : (1u << 4);
+              id(wake_reason) = "button";
+            }
+            else if (cause == ESP_SLEEP_WAKEUP_TIMER) id(wake_reason) = "timer";
+            else id(wake_reason) = "boot";
+            id(force_redraw) = id(wake_reason) != "timer";
+        - wait_until:
+            condition: wifi.connected
+            timeout: 20s
+        - if:
+            condition:
+              not: wifi.connected
+            then:
+              - logger.log: "No Wi-Fi, sleeping"
+              - script.execute: go_to_sleep
+              - script.wait: go_to_sleep
+        - wait_until:
+            condition:
+              lambda: return id(sntp_time).now().is_valid();
+            timeout: 10s
+        - lambda: |-
+            uint8_t reg = 0x34, d[2] = {0, 0};
+            if (id(i2c_bus).write_readv(0x34, &reg, 1, d, 2) == i2c::ERROR_OK)
+              id(battery_v) = (((d[0] & 0x3F) << 8) | d[1]) / 1000.0f;
+            ESP_LOGI("fridge", "Battery %.2f V, wake %s", id(battery_v), id(wake_reason).c_str());
+        - http_request.get:
+            url: !lambda |-
+              char buf[16];
+              snprintf(buf, sizeof(buf), "%.2f", id(battery_v));
+              return std::string("${server}/display/${profile}.hash?battery=") + buf + "&wake=" + id(wake_reason) +
+                     "&pins=" + std::to_string(id(wake_pins));
+            capture_response: true
+            max_response_buffer_size: 64
+            on_response:
+              then:
+                - lambda: |-
+                    std::string b = body;
+                    while (!b.empty() && (b.back() == '\n' || b.back() == '\r' || b.back() == ' ')) b.pop_back();
+                    size_t sp = b.find(' ');
+                    std::string h = sp == std::string::npos ? b : b.substr(0, sp);
+                    int secs = sp == std::string::npos ? 0 : atoi(b.c_str() + sp + 1);
+                    id(new_hash) = h;
+                    id(sleep_secs) = (response->status_code == 200 && secs >= 60) ? secs : 0;
+                    ESP_LOGI("fridge", "server says %s, shown hash %s, status %d",
+                             b.c_str(), id(shown_hash).c_str(), response->status_code);
+                - if:
+                    condition:
+                      lambda: |-
+                        return id(pmic_ok) && response->status_code == 200 && id(new_hash) != "WAIT" &&
+                               (id(force_redraw) || id(new_hash) != id(shown_hash));
+                    then:
+                      - logger.log: "Image changed, downloading"
+                      - component.update: fridge_image
+                    else:
+                      - logger.log: "No change, back to sleep"
+                      - script.execute: go_to_sleep
+            on_error:
+              then:
+                - logger.log: "Server unreachable, keeping the old image"
+                - script.execute: go_to_sleep
+
+esp32:
+  variant: esp32s3
+  board: esp32-s3-devkitc-1
+  flash_size: 16MB
+  framework:
+    type: esp-idf
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+logger:
+  hardware_uart: USB_SERIAL_JTAG
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  fast_connect: true
+  power_save_mode: light
+
+ota:
+  - platform: esphome
+
+http_request:
+  verify_ssl: false
+  timeout: 20s
+
+globals:
+  - id: shown_hash        # hash of the image currently on the panel; survives deep sleep
+    type: std::string
+    restore_value: true
+    max_restore_data_length: 32
+    initial_value: '""'
+  - id: new_hash
+    type: std::string
+    restore_value: false
+    initial_value: '""'
+  - id: force_redraw
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  - id: wake_reason       # timer | button | boot
+    type: std::string
+    restore_value: false
+    initial_value: '"boot"'
+  - id: wake_pins
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+  - id: sleep_secs        # from the server; 0 = use the fallback schedule
+    type: int
+    restore_value: false
+    initial_value: '0'
+  - id: battery_v
+    type: float
+    restore_value: false
+    initial_value: '0'
+  - id: pmic_ok
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: ${timezone}
+
+i2c:
+  id: i2c_bus
+  sda: GPIO47
+  scl: GPIO48
+  frequency: 100kHz
+  scan: false
+
+script:
+  - id: power_down_board   # everything that would otherwise drain the battery asleep
+    mode: single
+    then:
+      - lambda: |-
+          auto rd = [](uint8_t dev, uint8_t reg, uint8_t &v) {
+            return id(i2c_bus).write_readv(dev, &reg, 1, &v, 1) == i2c::ERROR_OK;
+          };
+          auto wr = [](uint8_t dev, uint8_t reg, uint8_t v) {
+            uint8_t d[2] = {reg, v};
+            return id(i2c_bus).write(dev, d, 2) == i2c::ERROR_OK;
+          };
+          auto upd = [&](uint8_t dev, uint8_t reg, uint8_t clr, uint8_t set) {
+            uint8_t v = 0;
+            return rd(dev, reg, v) && wr(dev, reg, (v & ~clr) | set);
+          };
+          // Audio chips to their low-power state (their supply must stay on).
+          bool dac = upd(0x18, 0x31, 0x00, 0x60) && upd(0x18, 0x00, 0x80, 0x00) && upd(0x18, 0x01, 0x3F, 0x00);
+          bool adc = upd(0x40, 0x00, 0x01, 0x00) && wr(0x40, 0x4B, 0xFF) && wr(0x40, 0x4C, 0xFF) &&
+                     upd(0x40, 0x40, 0x00, 0x80) && upd(0x40, 0x01, 0x00, 0x7F) && upd(0x40, 0x06, 0x00, 0x07);
+          // Amplifier off and held off during sleep.
+          rtc_gpio_init(GPIO_NUM_7);
+          rtc_gpio_set_direction(GPIO_NUM_7, RTC_GPIO_MODE_OUTPUT_ONLY);
+          rtc_gpio_set_level(GPIO_NUM_7, 0);
+          rtc_gpio_hold_en(GPIO_NUM_7);
+          // Panel supply (ALDO4) off; ALDO3 untouched. Panel lines low first so they
+          // cannot feed the unpowered panel.
+          for (gpio_num_t p : {GPIO_NUM_8, GPIO_NUM_9, GPIO_NUM_12}) gpio_set_level(p, 0);
+          bool rail = upd(0x34, 0x90, 0x08, 0x00);
+          upd(0x34, 0x30, 0x01, 0x00);   // battery ADC off
+          ESP_LOGI("fridge", "Power down: dac %d adc %d panel %d", dac, adc, rail);
+
+  - id: go_to_sleep
+    mode: single
+    then:
+      # Never cut panel power in the middle of a refresh.
+      - wait_until:
+          condition:
+            lambda: return !id(epd).is_updating();
+          timeout: 60s
+      - script.execute: power_down_board
+      - script.wait: power_down_board
+      - if:
+          condition:
+            lambda: return id(sleep_secs) > 0;
+          then:
+            - logger.log:
+                format: "Sleeping %d s as the server asked"
+                args: ['id(sleep_secs)']
+            - deep_sleep.enter:
+                id: deep_sleep_ctl
+                sleep_duration: !lambda return (uint32_t) id(sleep_secs) * 1000;
+          else:
+            - if:
+                condition:
+                  lambda: return id(sntp_time).now().is_valid();
+                then:
+                  - logger.log: "No schedule from server, sleeping until ${wake_time}"
+                  - deep_sleep.enter:
+                      id: deep_sleep_ctl
+                      until: ${wake_time}
+                      time_id: sntp_time
+                else:
+                  - logger.log: "Clock unknown, retrying in ${retry_time}"
+                  - deep_sleep.enter:
+                      id: deep_sleep_ctl
+                      sleep_duration: ${retry_time}
+
+deep_sleep:
+  id: deep_sleep_ctl
+  run_duration: 3min        # safety cap if anything hangs
+  sleep_duration: ${retry_time}
+  esp32_ext1_wakeup:
+    pins:
+      - number: GPIO4
+        mode: INPUT_PULLUP
+      - number: GPIO0
+        mode: INPUT_PULLUP
+        ignore_strapping_warning: true
+    mode: ANY_LOW
+
+spi:
+  clk_pin: GPIO10
+  mosi_pin: GPIO11
+
+image:
+  - platform: online_image
+    id: fridge_image
+    url: ${server}/display/${profile}.png
+    format: PNG
+    type: RGB565
+    buffer_size: 32768
+    on_download_finished:
+      then:
+        - component.update: epd
+        - delay: 1s
+        - wait_until:
+            condition:
+              lambda: return !id(epd).is_updating();
+            timeout: 60s
+        - lambda: id(shown_hash) = id(new_hash);
+        - delay: 2s          # let the hash reach flash
+        - script.execute: go_to_sleep
+    on_error:
+      then:
+        - logger.log: "Image download failed"
+        - script.execute: go_to_sleep
+
+display:
+  - platform: epaper_spi
+    id: epd
+    model: 7.3in-Spectra-E6
+    cs_pin: GPIO9
+    dc_pin: GPIO8
+    reset_pin: GPIO12
+    busy_pin:
+      number: GPIO13
+      inverted: true
+    rotation: 270               # portrait; use 90 if the stand turns the other way
+    update_interval: never
+    lambda: |-
+      it.image(0, 0, id(fridge_image));

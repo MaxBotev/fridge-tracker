@@ -1,0 +1,8 @@
+{
+  "name": "Fridge",
+  "short_name": "Fridge",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fafafa",
+  "theme_color": "#ffffff"
+}
